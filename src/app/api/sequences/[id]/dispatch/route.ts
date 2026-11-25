@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import { createServerClient } from '@/lib/supabase/server';
 import { readJson } from '@/lib/http';
 import { isCategoria } from '@/lib/categories';
+import { lerTelegramChatIds } from '@/lib/campaign-row';
+import { idDaConexaoTelegram } from '@/lib/dispatch/telegram-worker';
 import {
   computeStepEnviarEm,
   midiaDoPasso,
@@ -33,6 +35,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     categoria?: unknown;
     audience_id?: unknown;
     group_ids?: unknown;
+    telegram_chat_ids?: unknown;
+    sem_whatsapp?: unknown;
   }>(req);
   if (!parsed.ok) return parsed.res;
   const body = parsed.data;
@@ -76,9 +80,35 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       midia_url: typeof a.midia_url === 'string' && a.midia_url ? a.midia_url : null,
     };
   });
+  // Canais. Sem nada disso no corpo, segue exatamente como antes: só WhatsApp.
+  const telegramIds = lerTelegramChatIds(body.telegram_chat_ids);
+  if (telegramIds === false) {
+    errors.push({ field: 'telegram', message: 'Lista de chats do Telegram inválida.' });
+  }
+  const semWhatsApp = body.sem_whatsapp === true;
+  if (semWhatsApp && !(telegramIds && telegramIds.length)) {
+    errors.push({
+      field: 'telegram',
+      message: 'Sem WhatsApp, escolha pelo menos um grupo ou canal do Telegram.',
+    });
+  }
   if (errors.length) return NextResponse.json({ errors }, { status: 400 });
 
   const supabase = createServerClient();
+
+  // Só Telegram: as campanhas saem pela conexão do bot. É isso que as tira do
+  // alcance do n8n, que pega toda campanha sem conexão e, sem grupos marcados,
+  // manda para TODOS os grupos do WhatsApp.
+  let connectionId: string | null = null;
+  if (semWhatsApp) {
+    connectionId = await idDaConexaoTelegram(supabase);
+    if (!connectionId) {
+      return NextResponse.json(
+        { error: 'O Telegram ainda não foi instalado no banco (migration 0026).' },
+        { status: 500 },
+      );
+    }
+  }
   const { data: seq, error: seqErr } = await supabase
     .from('sequences')
     .select('*')
@@ -90,9 +120,13 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   const sequence = seq as Sequence;
   const steps: SequenceStep[] = Array.isArray(sequence.steps) ? sequence.steps : [];
   const categoria = isCategoria(body.categoria) ? body.categoria : sequence.categoria;
-  const audienceId = (body.audience_id as string | null) ?? null;
+  // Sem WhatsApp, o destino de WhatsApp é descartado: um group_ids esquecido aqui
+  // viraria envio real se a campanha voltasse a cair no n8n.
+  const audienceId = semWhatsApp ? null : ((body.audience_id as string | null) ?? null);
   const groupIds =
-    Array.isArray(body.group_ids) && body.group_ids.length ? (body.group_ids as string[]) : null;
+    !semWhatsApp && Array.isArray(body.group_ids) && body.group_ids.length
+      ? (body.group_ids as string[])
+      : null;
 
   const nowMs = Date.now();
   const total = steps.length;
@@ -128,6 +162,10 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         group_ids: groupIds,
         enviar_em,
         status: 'agendada',
+        // As colunas novas só vão quando há Telegram: assim o disparo de WhatsApp
+        // continua funcionando num banco sem a migration 0026.
+        ...(connectionId ? { connection_id: connectionId } : {}),
+        ...(telegramIds ? { telegram_chat_ids: telegramIds } : {}),
       });
       criadasAula += 1;
     }
