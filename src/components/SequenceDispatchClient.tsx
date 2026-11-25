@@ -9,6 +9,8 @@ import {
   type AudienceMode,
 } from '@/components/AudiencePicker';
 import { Field, SegButton, inputCls } from '@/components/ui';
+import { TelegramPicker } from '@/components/TelegramPicker';
+import type { TelegramChat } from '@/lib/telegram/tipos';
 import { CATEGORIAS, categoriaLabel, type CategoriaKey } from '@/lib/categories';
 import {
   computeStepEnviarEm,
@@ -75,6 +77,14 @@ export function SequenceDispatchClient({ sequence }: { sequence: Sequence }) {
   const [selectedGroupIds, setSelectedGroupIds] = useState<string[]>([]);
   const [groupQuery, setGroupQuery] = useState('');
 
+  // Canais deste disparo. WhatsApp ligado e o de sempre; Telegram e opt-in, igual
+  // ao compositor e as recorrencias.
+  const [canalWhatsApp, setCanalWhatsApp] = useState(true);
+  const [canalTelegram, setCanalTelegram] = useState(false);
+  const [telegramChats, setTelegramChats] = useState<TelegramChat[]>([]);
+  const [telegramConexaoId, setTelegramConexaoId] = useState<string | null>(null);
+  const [selectedTelegramIds, setSelectedTelegramIds] = useState<string[]>([]);
+
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -89,9 +99,10 @@ export function SequenceDispatchClient({ sequence }: { sequence: Sequence }) {
   useEffect(() => {
     let alive = true;
     void (async () => {
-      const [audRes, grpRes] = await Promise.allSettled([
+      const [audRes, grpRes, tgRes] = await Promise.allSettled([
         fetch('/api/audiences'),
         fetch('/api/groups'),
+        fetch('/api/telegram/chats'),
       ]);
       if (!alive) return;
       if (audRes.status === 'fulfilled' && audRes.value.ok) {
@@ -99,6 +110,11 @@ export function SequenceDispatchClient({ sequence }: { sequence: Sequence }) {
       }
       if (grpRes.status === 'fulfilled' && grpRes.value.ok) {
         setGroups(((await grpRes.value.json().catch(() => [])) as Group[]) ?? []);
+      }
+      if (tgRes.status === 'fulfilled' && tgRes.value.ok) {
+        const tg = await tgRes.value.json().catch(() => null);
+        setTelegramChats(Array.isArray(tg?.chats) ? (tg.chats as TelegramChat[]) : []);
+        setTelegramConexaoId(typeof tg?.conexao_id === 'string' ? tg.conexao_id : null);
       }
     })();
     return () => {
@@ -216,6 +232,23 @@ export function SequenceDispatchClient({ sequence }: { sequence: Sequence }) {
   const canSubmit =
     filledPreviews.some((p) => p.items.some((i) => !i.past)) && !busy;
 
+  // O Telegram so aparece depois de instalado no banco (migration 0026).
+  const telegramDisponivel = telegramConexaoId !== null;
+
+  function limparErro(campo: 'canais' | 'telegram') {
+    setErrors((e) => {
+      if (!e[campo]) return e;
+      const next = { ...e };
+      delete next[campo];
+      return next;
+    });
+  }
+
+  function toggleTelegram(id: string) {
+    setSelectedTelegramIds((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
+    limparErro('telegram');
+  }
+
   function toggleGroup(groupId: string) {
     setSelectedGroupIds((s) =>
       s.includes(groupId) ? s.filter((x) => x !== groupId) : [...s, groupId],
@@ -230,6 +263,12 @@ export function SequenceDispatchClient({ sequence }: { sequence: Sequence }) {
       if (!DATA_RE.test(row.data)) map[`${row.id}:data`] = 'Escolha a data da aula.';
       if (!HORA_RE.test(row.hora)) map[`${row.id}:hora`] = 'Informe a hora da aula.';
       if (!row.tema.trim()) map[`${row.id}:tema`] = 'Informe o tema da aula.';
+    }
+    if (!canalWhatsApp && !canalTelegram) {
+      map.canais = 'Escolha pelo menos um canal: WhatsApp ou Telegram.';
+    }
+    if (canalTelegram && selectedTelegramIds.length === 0) {
+      map.telegram = 'Marque pelo menos um grupo ou canal do Telegram.';
     }
     if (Object.keys(map).length) {
       setErrors(map);
@@ -254,8 +293,17 @@ export function SequenceDispatchClient({ sequence }: { sequence: Sequence }) {
             midia_url: a.midiaUrl,
           })),
           categoria,
-          audience_id,
-          group_ids,
+          audience_id: canalWhatsApp ? audience_id : null,
+          group_ids: canalWhatsApp ? group_ids : null,
+          // Os campos do Telegram so vao quando ele existe no banco: um disparo
+          // de WhatsApp continua identico ao de antes.
+          ...(telegramDisponivel
+            ? {
+                telegram_chat_ids:
+                  canalTelegram && selectedTelegramIds.length ? selectedTelegramIds : null,
+                sem_whatsapp: !canalWhatsApp,
+              }
+            : {}),
         }),
       });
       if (res.ok) {
@@ -495,18 +543,59 @@ export function SequenceDispatchClient({ sequence }: { sequence: Sequence }) {
             </div>
           </Field>
 
-          <AudiencePicker
-            audiences={audiences}
-            groups={groups}
-            mode={audienceMode}
-            onModeChange={setAudienceMode}
-            selectedAudienceId={selectedAudienceId}
-            onSelectAudience={setSelectedAudienceId}
-            selectedGroupIds={selectedGroupIds}
-            onToggleGroup={toggleGroup}
-            groupQuery={groupQuery}
-            onGroupQueryChange={setGroupQuery}
-          />
+          {telegramDisponivel && (
+            <Field label="Canais" hint="· onde estas aulas saem" error={errors.canais}>
+              <div className="flex flex-wrap gap-2">
+                <SegButton
+                  on={canalWhatsApp}
+                  onClick={() => {
+                    setCanalWhatsApp((v) => !v);
+                    limparErro('canais');
+                  }}
+                >
+                  WhatsApp
+                </SegButton>
+                <SegButton
+                  on={canalTelegram}
+                  onClick={() => {
+                    setCanalTelegram((v) => !v);
+                    limparErro('canais');
+                  }}
+                >
+                  Telegram
+                </SegButton>
+              </div>
+              {!canalWhatsApp && canalTelegram && (
+                <p className="mt-2 text-xs text-[#b9c6e6]">
+                  Só Telegram: nenhum grupo do WhatsApp recebe estas aulas.
+                </p>
+              )}
+            </Field>
+          )}
+
+          {canalWhatsApp && (
+            <AudiencePicker
+              audiences={audiences}
+              groups={groups}
+              mode={audienceMode}
+              onModeChange={setAudienceMode}
+              selectedAudienceId={selectedAudienceId}
+              onSelectAudience={setSelectedAudienceId}
+              selectedGroupIds={selectedGroupIds}
+              onToggleGroup={toggleGroup}
+              groupQuery={groupQuery}
+              onGroupQueryChange={setGroupQuery}
+            />
+          )}
+
+          {canalTelegram && (
+            <TelegramPicker
+              chats={telegramChats}
+              selectedIds={selectedTelegramIds}
+              onToggle={toggleTelegram}
+              error={errors.telegram}
+            />
+          )}
 
           {submitError && (
             <p className="mt-4 text-sm text-[#ffb183]" role="alert">
