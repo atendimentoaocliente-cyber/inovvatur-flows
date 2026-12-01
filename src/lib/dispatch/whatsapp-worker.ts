@@ -148,7 +148,14 @@ export async function promoverCampanhas(
   return promovidas;
 }
 
-/** Lê do banco o que o fan-out precisa: grupos ativos e o público salvo da campanha. */
+/**
+ * Lê do banco o que o fan-out precisa: o cadastro de grupos e o público da campanha.
+ *
+ * Os grupos vêm SEM o filtro de `ativo` de propósito. Quem decide é `gruposDaCampanha`,
+ * que precisa saber a diferença entre um grupo desligado (não recebe) e um id que não
+ * está no cadastro (recebe). Filtrar aqui apagava essa diferença e era por isso que
+ * grupo desligado continuava recebendo quando estava numa lista salva.
+ */
 async function carregarFontes(
   supabase: SupabaseClient,
   campanha: Campaign,
@@ -157,7 +164,6 @@ async function carregarFontes(
   const { data: grupos } = await supabase
     .from('groups')
     .select('*')
-    .eq('ativo', true)
     .order('criado_em', { ascending: true });
 
   let audience: Audience | null = null;

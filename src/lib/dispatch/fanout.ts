@@ -23,12 +23,28 @@ export interface ResultadoFanout {
 }
 
 export interface FontesFanout {
-  /** Grupos ativos cadastrados (já filtrados por `ativo`). */
+  /**
+   * TODOS os grupos cadastrados, ligados e desligados.
+   *
+   * Vem sem filtro de propósito: é a única forma de distinguir "grupo desligado"
+   * (não recebe) de "grupo que nunca foi cadastrado" (recebe, porque foi escolha
+   * explícita de alguém). Quem filtra por `ativo` é `gruposDaCampanha`.
+   */
   grupos: Group[];
   /** Público salvo da campanha, quando ela aponta para um. */
   audience: Audience | null;
   /** Conexão a usar quando nada mais definir uma. */
   conexaoPadrao: string | null;
+}
+
+export interface DecisaoGrupos {
+  /** Os grupos que vão receber. */
+  grupos: Group[];
+  /**
+   * Estavam na seleção, mas o cadastro diz que estão desligados — não recebem.
+   * Sobem como aviso para a tela, porque sumir em silêncio é o que esconde o erro.
+   */
+  ignoradosInativos: Group[];
 }
 
 /**
@@ -39,9 +55,29 @@ export interface FontesFanout {
  *   1. `campaign.group_ids` — a seleção avulsa feita no compositor, que manda em tudo.
  *   2. público `manual` — a lista salva de grupos.
  *   3. resto — todos os grupos ativos.
+ *
+ * Em cima disso vale uma regra que ganha de todas: **grupo desligado não recebe**.
+ * Desligar um grupo no site é um pedido explícito e recente de parar; a lista salva de
+ * um público é uma escolha antiga. Quando as duas se contradizem, a mais nova vence —
+ * sem isso, tirar um grupo do ar exigia lembrar de editar todo público que o continha,
+ * e foi assim que 6 grupos desligados seguiram recebendo o Programa 360 toda segunda.
  */
-export function gruposDaCampanha(campanha: Campaign, grupos: Group[], audience: Audience | null): Group[] {
-  const porId = new Map(grupos.map((g) => [normalizarDestino(g.group_id), g]));
+export function gruposDaCampanha(
+  campanha: Campaign,
+  grupos: Group[],
+  audience: Audience | null,
+): DecisaoGrupos {
+  // Um destino pode ter DUAS linhas no cadastro: a antiga do Z-API (`120-group`) e a
+  // sincronizada da Evolution (`120@g.us`). São o mesmo grupo do WhatsApp, então ficam
+  // na mesma chave e decidem juntas.
+  const porId = new Map<string, Group[]>();
+  for (const g of grupos) {
+    const chave = normalizarDestino(g.group_id);
+    if (!chave) continue;
+    const atual = porId.get(chave);
+    if (atual) atual.push(g);
+    else porId.set(chave, [g]);
+  }
 
   const explicitos =
     campanha.group_ids && campanha.group_ids.length
@@ -50,22 +86,30 @@ export function gruposDaCampanha(campanha: Campaign, grupos: Group[], audience: 
         ? audience.group_ids
         : null;
 
-  if (!explicitos) return grupos;
+  if (!explicitos) return { grupos: grupos.filter((g) => g.ativo), ignoradosInativos: [] };
 
-  // Um group_id selecionado que não está mais cadastrado ainda assim é enviado: ele veio
-  // de uma escolha explícita do usuário, e sumir em silêncio seria pior do que tentar.
-  return explicitos.map((id) => {
+  const escolhidos: Group[] = [];
+  const ignoradosInativos: Group[] = [];
+
+  for (const id of explicitos) {
     const chave = normalizarDestino(id);
-    return (
-      porId.get(chave) ?? {
-        id: '',
-        group_id: id,
-        nome: id,
-        ativo: true,
-        criado_em: '',
-      }
-    );
-  });
+    const linhas = chave ? porId.get(chave) : undefined;
+
+    // Um group_id selecionado que não está no cadastro ainda assim é enviado: ele veio
+    // de uma escolha explícita do usuário, e sumir em silêncio seria pior do que tentar.
+    if (!linhas?.length) {
+      escolhidos.push({ id: '', group_id: id, nome: id, ativo: true, criado_em: '' });
+      continue;
+    }
+
+    // Cadastro em duplicidade: basta UMA linha ligada para o grupo estar ligado. Exigir
+    // as duas transformaria um cadastro duplicado em mensagem que não sai.
+    const ligado = linhas.find((l) => l.ativo);
+    if (ligado) escolhidos.push(ligado);
+    else ignoradosInativos.push(linhas[0]);
+  }
+
+  return { grupos: escolhidos, ignoradosInativos };
 }
 
 /** Monta as linhas da fila para uma campanha de WhatsApp. */
@@ -77,7 +121,12 @@ export function montarDestinatarios(campanha: Campaign, fontes: FontesFanout): R
   // quem recebe.
   const vistos = new Set<string>();
 
-  for (const grupo of gruposDaCampanha(campanha, fontes.grupos, fontes.audience)) {
+  const decisao = gruposDaCampanha(campanha, fontes.grupos, fontes.audience);
+  for (const g of decisao.ignoradosInativos) {
+    avisos.push(`Grupo desligado, não recebeu: ${g.nome || g.group_id}`);
+  }
+
+  for (const grupo of decisao.grupos) {
     const destino = normalizarDestino(grupo.group_id);
     if (!destino) {
       avisos.push(`ID de grupo inválido, ignorado: ${grupo.group_id}`);

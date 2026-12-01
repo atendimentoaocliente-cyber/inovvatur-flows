@@ -237,7 +237,7 @@
     },
     {
       "parameters": {
-        "url": "={{ $('Config').first().json.supabaseUrl }}/rest/v1/groups?select=group_id&ativo=eq.true",
+        "url": "={{ $('Config').first().json.supabaseUrl }}/rest/v1/groups?select=group_id,ativo",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
@@ -264,7 +264,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const c = $('Reler campanha').first().json;\nconst allGroupIds = $('Buscar grupos ativos').all().map(i => i.json.group_id).filter(Boolean);\nconst aud = c.audiences;\nconst group_ids = (Array.isArray(c.group_ids) && c.group_ids.length)\n  ? c.group_ids\n  : (aud && aud.tipo === 'manual' && Array.isArray(aud.group_ids) && aud.group_ids.length)\n  ? aud.group_ids\n  : allGroupIds;\nconst cfg = $('Config').first().json;\nreturn [{ json: {\n  id: c.id,\n  texto: c.mensagem,\n  tipo: c.tipo,\n  midia_url: c.midia_url || '',\n  mencionar_todos: c.mencionar_todos ? 'sim' : 'nao',\n  group_ids,\n  supabaseUrl: cfg.supabaseUrl,\n  supabaseKey: cfg.supabaseKey,\n} }];"
+        "jsCode": "const c = $('Reler campanha').first().json;\n// O nó \"Buscar grupos ativos\" traz o cadastro INTEIRO (ligados e desligados): é a\n// única forma de separar \"grupo desligado\" de \"grupo que nem está no cadastro\".\nconst norm = (v) => String(v == null ? '' : v).trim().replace(/@g\\.us$/i, '').replace(/-group$/i, '');\nconst linhasCadastro = $('Buscar grupos ativos').all().map(i => i.json);\nconst cadastro = new Map();\nfor (const g of linhasCadastro) {\n  const k = norm(g.group_id);\n  if (!k) continue;\n  // Cadastro em duplicidade (`120-group` e `120@g.us` sao o MESMO grupo do WhatsApp):\n  // basta uma das linhas ligada para o grupo estar ligado.\n  cadastro.set(k, cadastro.get(k) === true ? true : !!g.ativo);\n}\nconst ligados = linhasCadastro.filter(g => g.ativo).map(g => g.group_id).filter(Boolean);\n// Grupo desligado no site NAO recebe, mesmo estando na lista salva de um publico:\n// desligar e um pedido recente de parar, a lista salva e uma escolha antiga.\n// Um id fora do cadastro continua indo — foi escolha explicita de alguem.\nconst soLigados = (ids) => ids.filter(id => { const k = norm(id); return !cadastro.has(k) || cadastro.get(k) === true; });\nconst aud = c.audiences;\nconst group_ids = (Array.isArray(c.group_ids) && c.group_ids.length)\n  ? soLigados(c.group_ids)\n  : (aud && aud.tipo === 'manual' && Array.isArray(aud.group_ids) && aud.group_ids.length)\n  ? soLigados(aud.group_ids)\n  : ligados;\nconst cfg = $('Config').first().json;\nreturn [{ json: {\n  id: c.id,\n  texto: c.mensagem,\n  tipo: c.tipo,\n  midia_url: c.midia_url || '',\n  mencionar_todos: c.mencionar_todos ? 'sim' : 'nao',\n  group_ids,\n  supabaseUrl: cfg.supabaseUrl,\n  supabaseKey: cfg.supabaseKey,\n} }];"
       },
       "id": "prep",
       "name": "Preparar envio",

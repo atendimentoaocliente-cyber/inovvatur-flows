@@ -35,34 +35,92 @@ describe('gruposDaCampanha — precedência do público', () => {
   const g2 = grupo({ id: 'b', group_id: '2@g.us', nome: 'Dois' });
 
   it('sem seleção, vai para todos os grupos ativos', () => {
-    expect(gruposDaCampanha(campanha({}), [g1, g2], null)).toHaveLength(2);
+    expect(gruposDaCampanha(campanha({}), [g1, g2], null).grupos).toHaveLength(2);
   });
 
   it('group_ids da campanha manda em tudo', () => {
     const r = gruposDaCampanha(campanha({ group_ids: ['2@g.us'] }), [g1, g2], null);
-    expect(r.map((g) => g.group_id)).toEqual(['2@g.us']);
+    expect(r.grupos.map((g) => g.group_id)).toEqual(['2@g.us']);
   });
 
   it('público manual vale quando não há group_ids', () => {
     const aud: Audience = { id: 'p', nome: 'P', tipo: 'manual', group_ids: ['1@g.us'], criado_em: '' };
     const r = gruposDaCampanha(campanha({ audience_id: 'p' }), [g1, g2], aud);
-    expect(r.map((g) => g.group_id)).toEqual(['1@g.us']);
+    expect(r.grupos.map((g) => g.group_id)).toEqual(['1@g.us']);
   });
 
   it('público "todos" não filtra nada', () => {
     const aud: Audience = { id: 'p', nome: 'P', tipo: 'todos', group_ids: null, criado_em: '' };
-    expect(gruposDaCampanha(campanha({ audience_id: 'p' }), [g1, g2], aud)).toHaveLength(2);
+    expect(gruposDaCampanha(campanha({ audience_id: 'p' }), [g1, g2], aud).grupos).toHaveLength(2);
   });
 
   it('group_ids ganha do público salvo quando os dois existem', () => {
     const aud: Audience = { id: 'p', nome: 'P', tipo: 'manual', group_ids: ['1@g.us'], criado_em: '' };
     const r = gruposDaCampanha(campanha({ group_ids: ['2@g.us'], audience_id: 'p' }), [g1, g2], aud);
-    expect(r.map((g) => g.group_id)).toEqual(['2@g.us']);
+    expect(r.grupos.map((g) => g.group_id)).toEqual(['2@g.us']);
   });
 
   it('grupo escolhido que saiu do cadastro ainda é enviado, não some em silêncio', () => {
     const r = gruposDaCampanha(campanha({ group_ids: ['99@g.us'] }), [g1], null);
-    expect(r.map((g) => g.group_id)).toEqual(['99@g.us']);
+    expect(r.grupos.map((g) => g.group_id)).toEqual(['99@g.us']);
+  });
+});
+
+describe('gruposDaCampanha — grupo desligado não recebe', () => {
+  const ligado = grupo({ id: 'a', group_id: '1@g.us', nome: 'Ligado' });
+  const desligado = grupo({ id: 'b', group_id: '2@g.us', nome: 'Desligado', ativo: false });
+
+  it('sem seleção, grupo desligado fica fora', () => {
+    const r = gruposDaCampanha(campanha({}), [ligado, desligado], null);
+    expect(r.grupos.map((g) => g.group_id)).toEqual(['1@g.us']);
+  });
+
+  it('desligar um grupo vale MAIS que a lista salva do público', () => {
+    // O defeito do Programa 360: o público guardava 13 grupos, 6 deles já desligados
+    // no site, e os 6 recebiam toda segunda porque a lista salva nunca era conferida
+    // contra o cadastro.
+    const aud: Audience = {
+      id: 'p',
+      nome: 'Programa 360',
+      tipo: 'manual',
+      group_ids: ['1@g.us', '2@g.us'],
+      criado_em: '',
+    };
+    const r = gruposDaCampanha(campanha({ audience_id: 'p' }), [ligado, desligado], aud);
+    expect(r.grupos.map((g) => g.group_id)).toEqual(['1@g.us']);
+    expect(r.ignoradosInativos.map((g) => g.nome)).toEqual(['Desligado']);
+  });
+
+  it('desligar um grupo vale MAIS que a seleção avulsa do compositor', () => {
+    const r = gruposDaCampanha(campanha({ group_ids: ['1@g.us', '2@g.us'] }), [ligado, desligado], null);
+    expect(r.grupos.map((g) => g.group_id)).toEqual(['1@g.us']);
+  });
+
+  it('o mesmo grupo cadastrado nos dois dialetos: basta um ligado para receber', () => {
+    // Herança do Z-API: o mesmo grupo existe como `120-group` e como `120@g.us`.
+    // Desligar só uma das duas linhas não é "desligado" — é cadastro em duplicidade.
+    const antigo = grupo({ id: 'c', group_id: '120-group', nome: 'Antigo', ativo: true });
+    const novo = grupo({ id: 'd', group_id: '120@g.us', nome: 'Novo', ativo: false });
+    const r = gruposDaCampanha(campanha({ group_ids: ['120-group'] }), [antigo, novo], null);
+    expect(r.grupos).toHaveLength(1);
+    expect(r.ignoradosInativos).toHaveLength(0);
+  });
+
+  it('os dois dialetos desligados: não recebe', () => {
+    const antigo = grupo({ id: 'c', group_id: '120-group', nome: 'Antigo', ativo: false });
+    const novo = grupo({ id: 'd', group_id: '120@g.us', nome: 'Novo', ativo: false });
+    const r = gruposDaCampanha(campanha({ group_ids: ['120-group'] }), [antigo, novo], null);
+    expect(r.grupos).toHaveLength(0);
+    expect(r.ignoradosInativos).toHaveLength(1);
+  });
+
+  it('o aviso do grupo desligado chega na fila, para a tela poder mostrar', () => {
+    const r = montarDestinatarios(campanha({ group_ids: ['1@g.us', '2@g.us'] }), {
+      ...semFontes,
+      grupos: [ligado, desligado],
+    });
+    expect(r.linhas).toHaveLength(1);
+    expect(r.avisos.join(' ')).toMatch(/Desligado/);
   });
 });
 
